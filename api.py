@@ -9,7 +9,7 @@ from PIL import Image, UnidentifiedImageError
 
 from src.inference.agronomic_explainer import generate_agronomic_diagnosis
 from src.inference.multi_grain import inspect_bulk_rice
-from src.inference.predict import explain_prediction, predict_rice
+from src.inference.predict import MODEL_PATH, SCALER_PATH, explain_prediction, predict_rice
 from src.inference.rice_gate import gate_model_available, validate_rice_or_reject
 from src.inference.saliency import generate_activation_heatmap
 from src.quality.recommendations import attach_quality_recommendation, calculate_batch_quality
@@ -48,10 +48,29 @@ def _read_and_validate_image(file: UploadFile, image_bytes: bytes) -> Image.Imag
         raise HTTPException(status_code=400, detail="The uploaded file is not a valid image.") from exc
 
 
+def missing_artifacts():
+    return [path.name for path in (MODEL_PATH, SCALER_PATH) if not path.is_file()]
+
+
+def require_artifacts():
+    missing = missing_artifacts()
+    if missing:
+        raise HTTPException(status_code=503, detail="Missing trained artifacts: " + ", ".join(missing))
+
+
+def check_grain(image):
+    if not gate_model_available():
+        return "gate_bypassed_uncalibrated"
+    gate = validate_rice_or_reject(image)
+    if not gate.is_valid:
+        raise HTTPException(status_code=422, detail=gate.reason)
+    return "verified"
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {
-        "status": "ok",
+        "status": "missing_artifacts" if missing_artifacts() else "ok",
         "service": "rice-quality-assessment",
         "version": "2.0.0",
         "gate_model_available": "yes" if gate_model_available() else "no",
@@ -65,17 +84,11 @@ async def predict(
 ) -> dict[str, object]:
     """Single grain quality and defect classification."""
     require_api_key(api_key)
-    image_bytes = await file.read()
+    require_artifacts()
+    image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     image = _read_and_validate_image(file, image_bytes)
 
-    gate_info = "verified"
-    if gate_model_available():
-        gate = validate_rice_or_reject(image)
-        if not gate.is_valid:
-            raise HTTPException(status_code=422, detail=gate.reason)
-    else:
-        gate_info = "gate_bypassed_uncalibrated"
-
+    gate_info = check_grain(image)
     try:
         result = predict_rice(image)
     except Exception as exc:
@@ -103,6 +116,7 @@ async def predict_batch(
 ) -> dict[str, object]:
     """Batch classification for multiple grain images in a single call."""
     require_api_key(api_key)
+    require_artifacts()
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded.")
     if len(files) > 100:
@@ -111,8 +125,9 @@ async def predict_batch(
     batch_results = []
     for f in files:
         try:
-            content = await f.read()
+            content = await f.read(MAX_UPLOAD_BYTES + 1)
             img = _read_and_validate_image(f, content)
+            gate_status = check_grain(img)
             res = predict_rice(img)
             quality = attach_quality_recommendation(res)
             batch_results.append({
@@ -123,6 +138,7 @@ async def predict_batch(
                 "review_required": quality["review_required"],
                 "recommended_action": quality["recommended_action"],
                 "status": "success",
+                "gate_status": gate_status,
             })
         except Exception as exc:
             batch_results.append({
@@ -149,9 +165,11 @@ async def explain(
 ) -> dict[str, object]:
     """Explain prediction using SHAP attributions and agronomic domain diagnosis."""
     require_api_key(api_key)
-    image_bytes = await file.read()
+    require_artifacts()
+    image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     image = _read_and_validate_image(file, image_bytes)
 
+    check_grain(image)
     try:
         prediction = predict_rice(image)
         explanation = explain_prediction(image)
@@ -180,7 +198,8 @@ async def multi_grain(
 ) -> dict[str, object]:
     """Multi-grain bulk inspection and commercial quality grading."""
     require_api_key(api_key)
-    image_bytes = await file.read()
+    require_artifacts()
+    image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     image = _read_and_validate_image(file, image_bytes)
 
     try:

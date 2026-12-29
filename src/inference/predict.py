@@ -31,7 +31,7 @@ CLASS_LABELS = ["0_NOR", "1_F&S", "2_SD", "3_MY", "4_AP", "5_BN", "6_UN", "7_IM"
 def load_feature_contract() -> List[str]:
     """Load the exact handcrafted feature order from the saved training CSV."""
     if not TRAIN_HANDCRAFTED_PATH.exists():
-        raise FileNotFoundError(f"Missing handcrafted training CSV: {TRAIN_HANDCRAFTED_PATH}")
+        return list(HANDCRAFTED_FEATURE_SCHEMA)  # Verified order ships with the code
     columns = list(pd.read_csv(TRAIN_HANDCRAFTED_PATH, nrows=0).columns)
     contract = [column for column in columns if column not in {"image_path", "split", "class_id", "class_name"}]
     if len(contract) != 62:
